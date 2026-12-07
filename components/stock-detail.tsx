@@ -22,8 +22,8 @@ type StockDetailResponse = {
   currency: string;
   price_as_of: string | null;
   ranking: {
-    score: number;
-    rating: string;
+    score: number | null;
+    rating: string | null;
     factors: Record<string, number>;
     estimated_factors: string[];
     strengths: string[];
@@ -42,24 +42,65 @@ type StockDetailResponse = {
   };
   data_source: string;
 };
+type QuoteResponse = {
+  quotes?: Array<{
+    symbol: string;
+    name: string;
+    currency: string;
+    price: number;
+    as_of: string | null;
+    history: Array<{ date: string; close: number }>;
+  }>;
+  error?: string;
+};
 
 const humanize = (value: string) => value.replaceAll("_", " ").replace(/\b\w/g, (letter) => letter.toUpperCase());
 
 export default function StockDetail({ symbol }: { symbol: string }) {
   const apiBase = process.env.NEXT_PUBLIC_API_BASE_URL?.replace(/\/$/, "");
   const [data, setData] = useState<StockDetailResponse | null>(null);
-  const [error, setError] = useState(apiBase ? "" : "Configure NEXT_PUBLIC_API_BASE_URL and refresh the stock universe to load current company research.");
-  const [loading, setLoading] = useState(Boolean(apiBase));
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    if (!apiBase) return;
     const controller = new AbortController();
-    void fetch(`${apiBase}/stocks/${encodeURIComponent(symbol)}`, { signal: controller.signal })
-      .then(async (response) => {
-        const body = await response.json() as StockDetailResponse & { detail?: string };
-        if (!response.ok) throw new Error(body.detail ?? `Stock API returned ${response.status}`);
-        setData(body);
-      })
+    const request = apiBase
+      ? fetch(`${apiBase}/stocks/${encodeURIComponent(symbol)}`, { signal: controller.signal })
+          .then(async (response) => {
+            const body = await response.json() as StockDetailResponse & { detail?: string };
+            if (!response.ok) throw new Error(body.detail ?? `Stock API returned ${response.status}`);
+            return body;
+          })
+      : fetch(`/api/market/quotes?symbols=${encodeURIComponent(symbol)}&range=1y`, { signal: controller.signal })
+          .then(async (response) => {
+            const body = await response.json() as QuoteResponse;
+            const quote = body.quotes?.[0];
+            if (!response.ok || !quote) throw new Error(body.error ?? `Quote API returned ${response.status}`);
+            return {
+              symbol: quote.symbol,
+              name: quote.name,
+              sector: "Unavailable without the API service",
+              industry: "Unavailable without the API service",
+              market_cap: null,
+              current_price: quote.price,
+              currency: quote.currency,
+              price_as_of: quote.as_of,
+              ranking: { score: null, rating: null, factors: {}, estimated_factors: [], strengths: [], weaknesses: [] },
+              fundamentals: {},
+              prices: quote.history,
+              reports: {
+                income_statement: [],
+                balance_sheet: [],
+                cash_flow: [],
+                earnings_history: [],
+                analyst_ratings: [],
+                dividend_history: [],
+                unavailable_reports: ["Configure FastAPI for financial reports and ranking factors"],
+              },
+              data_source: "Yahoo Finance daily quote snapshot",
+            } satisfies StockDetailResponse;
+          });
+    void request.then(setData)
       .catch((reason: unknown) => {
         if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : "Could not load stock research.");
       })
@@ -95,7 +136,7 @@ export default function StockDetail({ symbol }: { symbol: string }) {
           </ResponsiveContainer>
         </div>
         <p className="mt-2 text-[9px] text-muted">One-year daily adjusted-close history · source: {data.data_source} · may be delayed.</p>
-        <h3 className="mt-6 text-xs font-semibold">Factor analysis <span className="font-normal text-muted">· Score {data.ranking.score}/100 · {data.ranking.rating}</span></h3>
+        <h3 className="mt-6 text-xs font-semibold">Factor analysis <span className="font-normal text-muted">{data.ranking.score === null ? "· Connect the API for ranking scores" : `· Score ${data.ranking.score}/100 · ${data.ranking.rating}`}</span></h3>
         <div className="mt-3 grid gap-2 sm:grid-cols-2">
           {factors.map(([factor, score]) => {
             const estimated = data.ranking.estimated_factors.includes(factor);

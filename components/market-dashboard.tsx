@@ -54,6 +54,15 @@ type Stock = {
   color: string;
   history: number[];
 };
+type MarketQuote = {
+  symbol: string;
+  name: string;
+  currency: string;
+  price: number;
+  daily_change: number | null;
+  as_of: string | null;
+  history: Array<{ date: string; close: number }>;
+};
 
 const stocks: Stock[] = [
   { ticker: "NVDA", name: "NVIDIA Corporation", sector: "Semiconductors", price: 142.87, change: 3.42, score: 94, rating: "Buy", marketCap: "$3.49T", color: "#77a38e", history: [19, 16, 20, 13, 17, 7, 11, 5, 9] },
@@ -176,7 +185,8 @@ function formatMarketCap(value: number | null): string {
 
 export default function MarketDashboard() {
   const [visibleStocks, setVisibleStocks] = useState(stocks);
-  const [apiState, setApiState] = useState<"demo" | "connected" | "empty" | "error">("demo");
+  const [apiState, setApiState] = useState<"loading" | "connected" | "error">("loading");
+  const [indexQuotes, setIndexQuotes] = useState<Record<string, MarketQuote>>({});
   const [activeNav, setActiveNav] = useState("Overview");
   const [riskProfile, setRiskProfile] = useState("Moderate");
   const [period, setPeriod] = useState("3M");
@@ -194,9 +204,34 @@ export default function MarketDashboard() {
   }, []);
 
   useEffect(() => {
-    if (!apiBase) return;
     const controller = new AbortController();
     const loadRankings = async () => {
+      try {
+        const symbols = [...stocks.map((stock) => stock.ticker), "^GSPC", "^IXIC", "^DJI", "^VIX"].join(",");
+        const quoteResponse = await fetch(`/api/market/quotes?symbols=${encodeURIComponent(symbols)}`, { signal: controller.signal });
+        if (!quoteResponse.ok) throw new Error(`Yahoo Finance quote request returned ${quoteResponse.status}`);
+        const quoteResult = await quoteResponse.json() as { quotes: MarketQuote[] };
+        const quoteBySymbol = new Map(quoteResult.quotes.map((quote) => [quote.symbol, quote]));
+        setIndexQuotes(Object.fromEntries(quoteResult.quotes.filter((quote) => quote.symbol.startsWith("^")).map((quote) => [quote.symbol, quote])));
+        setVisibleStocks((current) => current.map((stock) => {
+          const quote = quoteBySymbol.get(stock.ticker);
+          if (!quote) return stock;
+          return {
+            ...stock,
+            name: quote.name || stock.name,
+            price: quote.price,
+            change: quote.daily_change ?? 0,
+            history: quote.history.slice(-9).map((item) => item.close),
+          };
+        }));
+        setApiState("connected");
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        console.error("Could not load Yahoo Finance quotes:", error);
+        setApiState("error");
+      }
+
+      if (!apiBase) return;
       try {
         const response = await fetch(`${apiBase}/rankings?limit=25`, { signal: controller.signal });
         if (!response.ok) throw new Error(`Market API returned ${response.status}`);
@@ -212,13 +247,14 @@ export default function MarketDashboard() {
           estimated_factors: string[];
         }> };
         const liveStocks = result.rankings.flatMap((stock) => {
-          if (stock.current_price === null) return [];
+            const quote = stocks.find((item) => item.ticker === stock.symbol);
+            if (stock.current_price === null && !quote) return [];
             const demo = stocks.find((item) => item.ticker === stock.symbol);
             return [{
               ticker: stock.symbol,
               name: stock.name,
               sector: stock.sector,
-              price: stock.current_price,
+              price: stock.current_price ?? quote!.price,
               change: stock.daily_change ?? 0,
               score: stock.score,
               rating: stock.rating,
@@ -229,14 +265,10 @@ export default function MarketDashboard() {
         });
         if (liveStocks.length > 0) {
           setVisibleStocks(liveStocks);
-          setApiState("connected");
-        } else {
-          setApiState("empty");
         }
       } catch (error) {
         if (controller.signal.aborted) return;
         console.error("Could not load market rankings:", error);
-        setApiState("error");
       }
     };
     void loadRankings();
@@ -363,7 +395,7 @@ export default function MarketDashboard() {
             <span>Workspace</span><span>/</span><strong>{activeNav}</strong>
           </div>
           <div className="top-actions">
-            <div className="market-status"><span className={`status-dot ${apiState === "error" ? "status-dot-error" : ""}`} /> {apiState === "connected" ? "Yahoo Finance snapshot" : apiState === "error" ? "API unavailable · demo data" : apiState === "empty" ? "API connected · refresh required" : "Demo data"} <span style={{ color: "#b5bdbc" }}>·</span> Not real-time</div>
+            <div className="market-status"><span className={`status-dot ${apiState === "error" ? "status-dot-error" : ""}`} /> {apiState === "connected" ? "Yahoo Finance quotes · ranks illustrative" : apiState === "error" ? "Quote feed unavailable · showing samples" : "Loading quote snapshot"} <span style={{ color: "#b5bdbc" }}>·</span> Delayed</div>
             <button className="icon-button" aria-label="Search" onClick={() => document.getElementById("stock-search")?.focus()}><Search size={15} /></button>
             <Link href="/alerts" className="icon-button" aria-label="Alerts"><Bell size={15} /><i className="notification-dot" /></Link>
             <button className="icon-button" aria-label="Help" onClick={() => showToast("Help center opened")}><CircleHelp size={15} /></button>
@@ -382,7 +414,7 @@ export default function MarketDashboard() {
         <div className="content">
           <div className="page-heading">
             <div>
-              <div className="eyebrow">Illustrative demo data <span style={{ padding: "0 5px", color: "#c3cac9" }}>·</span> Market overview</div>
+              <div className="eyebrow">{apiState === "connected" ? "Yahoo Finance daily snapshot" : apiState === "error" ? "Illustrative sample quotes" : "Loading market quotes"} <span style={{ padding: "0 5px", color: "#c3cac9" }}>·</span> Market overview</div>
               <h1>Good morning, Jordan <span style={{ fontSize: 20 }}>✳</span></h1>
               <div className="subheading">Here&apos;s what&apos;s happening across your markets today.</div>
             </div>
@@ -395,23 +427,23 @@ export default function MarketDashboard() {
           <section className="stats-grid" aria-label="Market summary">
             <div className="card stat-card">
               <div className="stat-top"><span>S&amp;P 500</span><span className="stat-icon"><LineChart size={14} /></span></div>
-              <div className="stat-value-row"><span className="stat-value">5,638.94</span><span className="stat-change">+0.72%</span></div>
-              <div className="stat-foot">+40.31 today</div>
+              <div className="stat-value-row"><span className="stat-value">{indexQuotes["^GSPC"]?.price.toLocaleString("en-US", { maximumFractionDigits: 2 }) ?? "—"}</span><span className="stat-change">{indexQuotes["^GSPC"]?.daily_change == null ? "" : `${indexQuotes["^GSPC"].daily_change > 0 ? "+" : ""}${indexQuotes["^GSPC"].daily_change.toFixed(2)}%`}</span></div>
+              <div className="stat-foot">{indexQuotes["^GSPC"]?.as_of ? "Yahoo Finance snapshot" : "Quote unavailable"}</div>
             </div>
             <div className="card stat-card">
               <div className="stat-top"><span>NASDAQ Composite</span><span className="stat-icon"><Activity size={14} /></span></div>
-              <div className="stat-value-row"><span className="stat-value">17,754.09</span><span className="stat-change">+1.14%</span></div>
-              <div className="stat-foot">+199.84 today</div>
+              <div className="stat-value-row"><span className="stat-value">{indexQuotes["^IXIC"]?.price.toLocaleString("en-US", { maximumFractionDigits: 2 }) ?? "—"}</span><span className="stat-change">{indexQuotes["^IXIC"]?.daily_change == null ? "" : `${indexQuotes["^IXIC"].daily_change > 0 ? "+" : ""}${indexQuotes["^IXIC"].daily_change.toFixed(2)}%`}</span></div>
+              <div className="stat-foot">{indexQuotes["^IXIC"]?.as_of ? "Yahoo Finance snapshot" : "Quote unavailable"}</div>
             </div>
             <div className="card stat-card">
               <div className="stat-top"><span>Dow Jones</span><span className="stat-icon"><Landmark size={14} /></span></div>
-              <div className="stat-value-row"><span className="stat-value">40,524.79</span><span className="stat-change">+0.31%</span></div>
-              <div className="stat-foot">+125.81 today</div>
+              <div className="stat-value-row"><span className="stat-value">{indexQuotes["^DJI"]?.price.toLocaleString("en-US", { maximumFractionDigits: 2 }) ?? "—"}</span><span className="stat-change">{indexQuotes["^DJI"]?.daily_change == null ? "" : `${indexQuotes["^DJI"].daily_change > 0 ? "+" : ""}${indexQuotes["^DJI"].daily_change.toFixed(2)}%`}</span></div>
+              <div className="stat-foot">{indexQuotes["^DJI"]?.as_of ? "Yahoo Finance snapshot" : "Quote unavailable"}</div>
             </div>
             <div className="card stat-card">
               <div className="stat-top"><span>VIX volatility index</span><span className="stat-icon"><ShieldCheck size={14} /></span></div>
-              <div className="stat-value-row"><span className="stat-value">30.15</span><span className="stat-change loss">−4.83%</span></div>
-              <div className="stat-foot">Elevated market volatility</div>
+              <div className="stat-value-row"><span className="stat-value">{indexQuotes["^VIX"]?.price.toFixed(2) ?? "—"}</span><span className="stat-change">{indexQuotes["^VIX"]?.daily_change == null ? "" : `${indexQuotes["^VIX"].daily_change > 0 ? "+" : ""}${indexQuotes["^VIX"].daily_change.toFixed(2)}%`}</span></div>
+              <div className="stat-foot">{indexQuotes["^VIX"] ? "Yahoo Finance volatility snapshot" : "Quote unavailable"}</div>
             </div>
           </section>
 
@@ -423,7 +455,7 @@ export default function MarketDashboard() {
                   <option>1M</option><option>3M</option><option>6M</option><option>1Y</option><option>All</option>
                 </select>
               </div>
-              <div className="chart-summary"><strong>{portfolioValue}</strong><span>↗ {profileReturn} <span style={{ color: "#96a4a1", fontWeight: 450 }}>this period</span></span></div>
+              <div className="chart-summary"><strong>{portfolioValue}</strong><span>↗ {profileReturn} <span style={{ color: "#96a4a1", fontWeight: 450 }}>illustrative demo</span></span></div>
               <div className="chart-wrap">
                 <ResponsiveContainer width="100%" height="100%">
                   <AreaChart data={chartData} margin={{ top: 8, right: 16, left: 3, bottom: 2 }}>
@@ -470,7 +502,7 @@ export default function MarketDashboard() {
           <section className="lower-grid">
             <div className="card ranking-card">
               <div className="card-heading">
-                <div><div className="card-title">Multi-factor rankings <span style={{ color: "#a3adad", fontWeight: 450 }}>· 300 companies</span></div><div className="card-description">Transparent scores across fundamentals, valuation &amp; momentum</div></div>
+                <div><div className="card-title">Stock ranking samples <span style={{ color: "#a3adad", fontWeight: 450 }}>· {apiBase ? "API scores when refreshed" : "scores are illustrative"}</span></div><div className="card-description">Yahoo Finance quotes; sample factor scores without the API service</div></div>
                 <button className="text-link" onClick={() => handleNav("Stock rankings")}>View all <ArrowRight size={12} /></button>
               </div>
               <div className="table-toolbar">
@@ -532,7 +564,7 @@ export default function MarketDashboard() {
             </div>
           </section>
 
-          <div className="footer-note"><AlertCircle size={12} style={{ flex: "0 0 12px", marginTop: 1 }} /> Northstar is for informational and educational purposes only and is not investment advice. {apiState === "connected" ? "Stock quotes and rankings are provider snapshots, may be delayed, and are not independently verified; portfolio charts and news remain illustrative." : "Market data, rankings, portfolio charts and news are illustrative demo values, not live quotes."} Historical performance does not guarantee future results.</div>
+          <div className="footer-note"><AlertCircle size={12} style={{ flex: "0 0 12px", marginTop: 1 }} /> Northstar is for informational and educational purposes only and is not investment advice. {apiState === "connected" ? "Stock and index quotes are Yahoo Finance snapshots and may be delayed; ranking scores remain illustrative without the API service, and portfolio charts/news remain demo data." : "Market prices and rankings are illustrative sample values when the quote provider is unavailable; portfolio charts and news are demo data."} Historical performance does not guarantee future results.</div>
         </div>
       </main>
       {toast && <div className="toast"><Sparkles size={14} />{toast}</div>}
