@@ -1,0 +1,14 @@
+.next/
+node_modules/
+out/
+coverage/
+*.tsbuildinfo
+.env
+.env.*
+!.env.example
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.db
+backend/northstar.db
